@@ -10,6 +10,12 @@ casting, trading or menu use.
 - Commands: [COMMANDS.md](COMMANDS.md) (`/lsm help` prints the same list in game).
 - Tests: [TESTING.md](TESTING.md) (`lua run_tests.lua`, plain Lua 5.1, no game needed).
 
+## What it looks like
+
+The launcher, opened with `/attend`. Each numbered part is explained under the picture.
+
+![The LSM launcher with its parts numbered and explained](docs/images/main-ui.png)
+
 ## Optional features
 
 These can be switched off for every player from the LSManager website's Admin tab, with no addon
