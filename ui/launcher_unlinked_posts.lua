@@ -10,12 +10,13 @@
 -- Sits at the bottom of the full launcher's left column, where the Repop Timer board used to be
 -- (that board has its own window, /repop), and in compact mode's "Unlinked Posts" dropdown.
 -- render/poll.lua refills state.unlinkedPosts on a 60s timer while the launcher is open, for
--- officers only -- every call in api.lua is a BLOCKING
--- curl.exe, so nothing here fetches per frame. Attach / Make New Event call the API on the click,
--- the same way the Misc Posts panel's Apply does.
+-- officers only, so nothing here fetches per frame. Attach, Save and Delete are sent on the click
+-- without freezing the game (api.run_action): the button reads "Sending..." and the post leaves
+-- the list, or its form shows the server's refusal, once the server has answered.
 local imgui = require('imgui')
 
 local api = require('api')
+local helpers = require('helpers')
 local constants = require('constants')
 local linkshell_type = require('linkshell_type')
 -- jstr: every value below came off the wire, and json.lua decodes null to a TABLE sentinel.
@@ -163,15 +164,20 @@ end
 
 -- Deletes the post whose Confirm was clicked. Run after the list is drawn, never while it is
 -- being walked. A refusal opens that post's form, where the reason shows in red.
+-- One click at a time per post, whichever it is (Delete, Attach or Save): a post being deleted
+-- cannot be filed meanwhile, and the other way round.
+local function post_action(row) return helpers.action_for('File unlinked post', row.id) end
+
 local function delete_post(state, row)
     state.unlinkedDeleteConfirmId = nil
-    local result, err = api.delete_snapshot(row.id)
-    if err or not result then
-        form_for(state, row).error = tostring(err or 'no response from the server')
-        state.unlinkedSelectedId = row.id
-        return
-    end
-    gone(state, row, 'Deleted the post.', 'Deleted.')
+    helpers.run_action(api, post_action(row), function (result, err)
+        if err or not result then
+            form_for(state, row).error = tostring(err or 'no response from the server')
+            state.unlinkedSelectedId = row.id
+            return
+        end
+        gone(state, row, 'Deleted the post.', 'Deleted.')
+    end, api.delete_snapshot, row.id)
 end
 
 -- One list row: the post's label, and against the row's right edge Delete -- which turns into
@@ -308,17 +314,29 @@ local function draw_form(state, row)
     imgui.SameLine()
     local mainW = text_width(form.makeNew and 'Save' or 'Attach') + 16
     right_align(mainW)
+    -- Sent without freezing the game; "Sending..." until the server answers. `done` is set when
+    -- the post was filed by the time the call returns (the blocking way), so the form of a post
+    -- that has just left the list is not drawn on.
+    local sending = helpers.action_busy(api, post_action(row))
+    local done = false
+    local function send_attach(opts, summary)
+        form.error = nil
+        helpers.run_action(api, post_action(row), function (result, err)
+            if err or not result then
+                form.error = tostring(err or 'no response from the server')
+                return
+            end
+            filed(state, row, summary)
+            done = true
+        end, api.attach_snapshot, row.id, opts)
+    end
     if form.makeNew then
         local SAVE_W = mainW
         if eventName ~= '' then
-            if imgui.Button('Save##unlinkedSave', { SAVE_W, 0 }) then
-                local result, err = api.attach_snapshot(row.id, { name = name, eventName = eventName, createNew = true })
-                if err or not result then
-                    form.error = tostring(err or 'no response from the server')
-                else
-                    filed(state, row, string.format('Made the event %s and filed the post on it.', eventName))
-                    return
-                end
+            if common.send_button('Save##unlinkedSave', { SAVE_W, 0 }, sending) then
+                send_attach({ name = name, eventName = eventName, createNew = true },
+                    string.format('Made the event %s and filed the post on it.', eventName))
+                if done then return end
             end
         else
             common.locked_button('Save##unlinkedSave', { SAVE_W, 0 })
@@ -326,17 +344,12 @@ local function draw_form(state, row)
     else
         local ATTACH_W = mainW
         if form.target then
-            if imgui.Button('Attach##unlinkedAttach', { ATTACH_W, 0 }) then
+            if common.send_button('Attach##unlinkedAttach', { ATTACH_W, 0 }, sending) then
                 local opts = { name = name }
                 if form.target.isCamp then opts.linkedEventId = form.target.id else opts.windowEventId = form.target.id end
-                local result, err = api.attach_snapshot(row.id, opts)
-                if err or not result then
-                    form.error = tostring(err or 'no response from the server')
-                else
-                    filed(state, row, string.format('Filed %s on %s.',
-                        name ~= '' and name or 'the post', form.target.name))
-                    return
-                end
+                send_attach(opts, string.format('Filed %s on %s.',
+                    name ~= '' and name or 'the post', form.target.name))
+                if done then return end
             end
         else
             common.locked_button('Attach##unlinkedAttach', { ATTACH_W, 0 })

@@ -13,8 +13,10 @@
 --
 -- Every DKP box in the addon is one of these: the next post's, a posted window's, the Kill
 -- roster's and a misc post's.
-local imgui  = require('imgui')
-local common = require('ui.common')
+local imgui   = require('imgui')
+local common  = require('ui.common')
+local api     = require('api')
+local helpers = require('helpers')
 
 local M = {}
 
@@ -91,31 +93,46 @@ function M.draw(state, rowId, fields, opts)
     end
 
     imgui.SameLine(0, 14)
-    if bad then
+    -- Apply is sent without freezing the game (api.run_action): each save's request goes out in
+    -- the background and the row closes, or shows what failed, once the server has answered.
+    -- Until then Apply reads "Sending..." and cannot be pressed again.
+    local action = helpers.action_for('Save DKP', rowId)
+    if helpers.action_busy(api, action) then
+        common.locked_button(common.send_label('Apply##moneyApply_' .. rowId, true))
+    elseif bad then
         common.locked_button('Apply##moneyApply_' .. rowId)
         imgui.SameLine()
         imgui.TextColored(RED, 'not a number')
     elseif imgui.SmallButton('Apply##moneyApply_' .. rowId) then
-        local errors = {}
+        -- What to send is decided now, at the click: typing on while it is out changes nothing.
+        local changed = {}
         for _, f in ipairs(fields) do
             local text = row.texts[f.key] or ''
             if text ~= (row.seeds[f.key] or '') then
-                local raw = text:match('%S+')
-                local ok, err = f.save(raw and tonumber(raw) or nil)
-                if ok then
-                    -- Saved: a retry of the others must not send it again.
-                    row.seeds[f.key] = text
-                else
-                    errors[#errors + 1] = string.format('%s: %s', f.label, tostring(err or 'not saved'))
-                end
+                changed[#changed + 1] = { field = f, text = text }
             end
         end
-        if #errors == 0 then
-            row.editing = false
-            row.error = nil
-        else
-            row.error = table.concat(errors, '   ')
-        end
+        helpers.run_action(api, action, function (errors)
+            if #errors == 0 then
+                row.editing = false
+                row.error = nil
+            else
+                row.error = table.concat(errors, '   ')
+            end
+        end, function ()
+            local errors = {}
+            for _, c in ipairs(changed) do
+                local raw = c.text:match('%S+')
+                local ok, err = c.field.save(raw and tonumber(raw) or nil)
+                if ok then
+                    -- Saved: a retry of the others must not send it again.
+                    row.seeds[c.field.key] = c.text
+                else
+                    errors[#errors + 1] = string.format('%s: %s', c.field.label, tostring(err or 'not saved'))
+                end
+            end
+            return errors
+        end)
     end
     imgui.SameLine()
     if imgui.SmallButton('Cancel##moneyCancel_' .. rowId) then

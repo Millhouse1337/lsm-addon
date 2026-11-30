@@ -11,7 +11,7 @@
 local M = {}
 
 M.FETCH_TTL_SEC = 60   -- refetch the server ToD list at most this often
--- With /attend and /repop both closed. Each fetch is a blocking curl with a console flash, and
+-- With /attend and /repop both closed. Each fetch starts a curl.exe, and
 -- nobody is reading the list: it only has to name the monsters to watch for, and a repop is hours
 -- away, not seconds. Also not a multiple of the closed events poll (120s, render/poll.lua), so the
 -- two rarely land on one frame.

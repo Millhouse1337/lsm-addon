@@ -9,7 +9,7 @@
 --
 -- So the addon cannot know the answer at post time. It asks. render/poll.lua refills
 -- state.miscPosts on a 60s TTL while the launcher is open and this panel is enabled -- every
--- call in api.lua is a BLOCKING curl.exe, so this must never run per-frame.
+-- call in api.lua starts a curl.exe, so this must never run per-frame.
 local imgui = require('imgui')
 
 -- jstr: every value below came off the wire, and json.lua decodes null to a TABLE sentinel.
@@ -248,7 +248,7 @@ function M.draw(state, callbacks)
     end
     if imgui.Button('Refresh##miscRefresh', { REFRESH_W, 0 }) then
         -- Zeroing the stamp is the whole refresh: poll.lua fetches on its next tick rather
-        -- than this one, so the blocking curl never lands on a button-click frame.
+        -- than this one, in the background like every other poll.
         state.miscPosts = state.miscPosts or {}
         state.miscPosts.lastFetchAt = 0
     end

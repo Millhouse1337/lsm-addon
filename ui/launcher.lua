@@ -7,6 +7,7 @@
 -- monolithic ui.draw_launcher.
 local imgui    = require('imgui')
 local api      = require('api')
+local helpers  = require('helpers')
 local theme    = require('ui.theme')
 local linkshell_type = require('linkshell_type')
 local events_sync = require('events_sync')
@@ -127,7 +128,7 @@ function M.draw(is_open, state, callbacks)
         -- and re-fetches the linkshell roster used by the Loot Pool panel's
         -- Winner combo. The top-of-launcher Refresh button is the one place
         -- to pull fresh server state; per-section refresh buttons are gone.
-        local function do_full_refresh()
+        local function refresh_now()
             -- 1. Pull latest events list from the web app.
             local events, err = api.list_events()
             if events then
@@ -171,10 +172,9 @@ function M.draw(is_open, state, callbacks)
             --    up to a minute after a Refresh that looked like it had done something.
             --
             --    Stamps are ZEROED rather than fetched here, which is the same thing the
-            --    Misc Posts panel's own Refresh does and matters for the same reason: every
-            --    call in api.lua is a BLOCKING curl.exe on the render thread, and firing
-            --    three of them on the frame the button is clicked is a visible freeze. The
-            --    next tick picks each up on its own, which is one frame away.
+            --    Misc Posts panel's own Refresh does: each poll then sends its own request in
+            --    the background on the next tick, one frame away, instead of this click
+            --    adding them to its own line of requests.
             -- Both, matching how /repop forces its own refetch: the TTL branch
             -- reads the stamp and the explicit branch reads the flag.
             state.todTrackerLoadedAt  = 0
@@ -201,8 +201,15 @@ function M.draw(is_open, state, callbacks)
             -- that issues one /me PER PAIRING (render/poll.lua), and the part of it
             -- this button actually needs -- the active pairing's attendance mode and
             -- moderation flags -- linkshell_type.refresh(state) above has already fetched
-            -- directly. Forcing the sweep as well would add N blocking calls to buy a
+            -- directly. Forcing the sweep as well would add N more requests to buy a
             -- number that is already fresh.
+        end
+
+        -- Sent without freezing the game (api.run_action): its requests -- events, /me, the
+        -- roster -- go out one after another in the background, and Refresh reads "Sending..."
+        -- until the last one is in (ui/launcher_header.lua).
+        local function do_full_refresh()
+            helpers.run_action(api, helpers.ACTION.REFRESH, nil, refresh_now)
         end
 
         -- Header row (Web Sync indicator, LS dropdown, Compact toggle,

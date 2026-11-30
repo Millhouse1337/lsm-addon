@@ -7,6 +7,7 @@ local api         = require('api')
 local attendance  = require('attendance')
 local common      = require('ui.common')
 local events_sync = require('events_sync')
+local helpers     = require('helpers')
 local util        = require('ui.launcher_attendance_util')
 local window_dkp  = require('ui.launcher_attendance_window_dkp')
 
@@ -68,6 +69,12 @@ function M.draw(state, callbacks, isCompact, seq, snapshot)
         picker = { name = '', posting = false, error = nil }
         state.frozenAddByWindow[seq] = picker
     end
+
+    -- The Add buttons below (the picker's and each "not in this window" row's) are sent without
+    -- freezing the game (api.run_action), one at a time per window: while one is out they read
+    -- "Adding..." and the answer fills in the error line, or the new row, when it is in.
+    local addAction = helpers.action_for('Add to posted window', state.linkedEventId, seq)
+    local adding = helpers.action_busy(api, addAction)
 
     -- Files ONE character into this already-posted window. Returns an error string, or
     -- nil on success.
@@ -175,15 +182,18 @@ function M.draw(state, callbacks, isCompact, seq, snapshot)
         imgui.PopItemWidth()
         imgui.SameLine()
 
-        if picker.posting then
+        if adding then
             imgui.TextDisabled('Adding...')
         elseif imgui.SmallButton(string.format('Add##frozenAddBtn_%d', seq)) then
-            picker.posting = true
-            picker.error   = add_to_window(picker.name)
-            picker.posting = false
-            -- Cleared only on SUCCESS, so a failed add leaves the name in the combo to
-            -- retry rather than making the officer hunt for it again.
-            if not picker.error then picker.name = '' end
+            local name = picker.name
+            picker.error = nil
+            helpers.run_action(api, addAction, function (err)
+                picker.error = err
+                -- Cleared only on SUCCESS, so a failed add leaves the name in the combo to
+                -- retry rather than making the officer hunt for it again. Left alone when the
+                -- officer picked someone else while this one was out.
+                if not err and picker.name == name then picker.name = '' end
+            end, add_to_window, name)
         end
 
         if picker.error then
@@ -254,9 +264,9 @@ function M.draw(state, callbacks, isCompact, seq, snapshot)
             seq, removed, (removed == 1) and '' or 's')
     end
 
-    -- An alliance's rows taken off THIS frame, applied once every row is drawn (the rows are
-    -- drawn by alliance, so removing mid-draw would shift the ones still to come).
-    local groupUndone = nil
+    -- An alliance's undone post waits in undo.dropGroups until every row of this frame is drawn
+    -- (the rows are drawn by alliance, so removing mid-draw would shift the ones still to come).
+    -- It is kept on `undo` rather than in a local because the answer can arrive on a later frame.
 
     -- Drawn at the right end of the line it follows (SameLine): the roster's first row for the
     -- whole window, an alliance's heading for its post. Its error line goes under the roster.
@@ -265,10 +275,16 @@ function M.draw(state, callbacks, isCompact, seq, snapshot)
         local u = undo_state(group and group.id)
         local idSuffix = group and ('_' .. group.id) or ''
         local plain = group and 'Undo post' or 'Undo this post'
+        -- Sent without freezing the game (api.run_action); "Undoing..." until the server answers.
+        local undoAction = helpers.action_for('Undo post', state.linkedEventId, seq,
+            group and group.id or 'window')
         imgui.SameLine()
         -- The widths are text plus theme.lua's FramePadding (6px a side) and ItemSpacing
         -- (8px), rounded up so a scaled theme overshoots into a small gap, never clips.
-        if u.armed then
+        if helpers.action_busy(api, undoAction) then
+            right_align_cursor(text_width('Undoing...') + 16)
+            imgui.TextDisabled('Undoing...')
+        elseif u.armed then
             right_align_cursor(text_width('Undo this post?') + text_width('Yes, delete it')
                 + text_width('Cancel') + 64)
             imgui.TextColored({ 1.0, 0.75, 0.3, 1.0 }, 'Undo this post?')
@@ -276,24 +292,30 @@ function M.draw(state, callbacks, isCompact, seq, snapshot)
             if imgui.SmallButton(string.format('Yes, delete it##frozenUndoYes_%d%s', seq, idSuffix)) then
                 u.armed = false
                 local opts = group and (group.key and { allianceKey = group.key } or { unkeyed = true }) or nil
-                local result, uerr = api.undo_window_post(state.linkedEventId, seq, opts)
-                if uerr or not result then
-                    -- The server refuses an ended camp and refuses the Open while a Close
-                    -- is filed, and says which in the message -- so show its words rather
-                    -- than a generic failure. Both are things the officer can act on.
-                    u.error = tostring(uerr or 'no response from the server')
-                    state.lastSyncSummary = 'Undo failed: ' .. u.error
-                else
+                local eventId = state.linkedEventId
+                helpers.run_action(api, undoAction, function (result, uerr)
+                    if uerr or not result then
+                        -- The server refuses an ended camp and refuses the Open while a Close
+                        -- is filed, and says which in the message -- so show its words rather
+                        -- than a generic failure. Both are things the officer can act on.
+                        u.error = tostring(uerr or 'no response from the server')
+                        state.lastSyncSummary = 'Undo failed: ' .. u.error
+                        return
+                    end
                     u.error = nil
                     local removed = tonumber(result.removedAttendees) or 0
+                    -- Another camp picked while this was out: that camp's panel is not this
+                    -- one's to change. The server has the undo; the camp's next re-read shows it.
+                    if state.linkedEventId ~= eventId then return end
                     if group and result.windowKept == true then
-                        groupUndone = group
+                        undo.dropGroups = undo.dropGroups or {}
+                        undo.dropGroups[#undo.dropGroups + 1] = group
                         state.lastSyncSummary = string.format('Undid %s post on window %d (%d removed).',
                             group.label, seq, removed)
                     else
                         window_gone(removed)
                     end
-                end
+                end, api.undo_window_post, eventId, seq, opts)
             end
             imgui.SameLine()
             if imgui.SmallButton(string.format('Cancel##frozenUndoNo_%d%s', seq, idSuffix)) then
@@ -510,8 +532,11 @@ function M.draw(state, callbacks, isCompact, seq, snapshot)
         draw_no_dkp(g)
     end
 
-    -- An alliance's post undone this frame: its rows come off the window here.
-    if groupUndone then
+    -- An alliance's post undone (this frame or, with the answer late, an earlier one): its rows
+    -- come off the window here, once every row is drawn.
+    local dropGroups = undo.dropGroups
+    undo.dropGroups = nil
+    for _, groupUndone in ipairs(dropGroups or {}) do
         for i = #snapshot, 1, -1 do
             local r = snapshot[i]
             local k = type(r.allianceKey) == 'string' and r.allianceKey ~= '' and r.allianceKey:lower() or '?'
@@ -528,16 +553,25 @@ function M.draw(state, callbacks, isCompact, seq, snapshot)
         removeAt = nil   -- its index named a row before the shift
     end
 
+    -- Sent without freezing the game (api.run_action), one Remove at a time per window. The row
+    -- comes off when the server has answered, found by NAME: rows may have come and gone since.
     if removeAt then
         local cleanName = (snapshot[removeAt].name or ''):gsub('^X%s+', '')
-        local _, perr = api.remove_window_attendee(state.linkedEventId, seq, cleanName)
-        if perr then
-            state.lastSyncSummary = 'Remove failed: ' .. tostring(perr)
-        else
+        local eventId = state.linkedEventId
+        helpers.run_action(api, helpers.action_for('Remove from window', eventId, seq), function (_, perr)
+            if perr then
+                state.lastSyncSummary = 'Remove failed: ' .. tostring(perr)
+                return
+            end
             state.lastSyncSummary = string.format('Removed %s from window %d.', cleanName, seq)
-            table.remove(snapshot, removeAt)
+            for i = #snapshot, 1, -1 do
+                if ((snapshot[i].name or ''):gsub('^X%s+', '')) == cleanName then
+                    table.remove(snapshot, i)
+                    break
+                end
+            end
             events_sync.touch_rosters(state)
-        end
+        end, api.remove_window_attendee, eventId, seq, cleanName)
     end
     -- Every row was Removed this frame: the button still has a row to sit on.
     if not undoDrawn then
@@ -660,14 +694,19 @@ function M.draw(state, callbacks, isCompact, seq, snapshot)
                 -- Keyed by NAME, not by index: the list re-sorts under the cursor as
                 -- people come and go, and an index-keyed id would hand the click to
                 -- whoever had shuffled into that slot.
-                if not noDkp and imgui.SmallButton(string.format('Add##winmiss_%d_%s_%d',
+                if not noDkp and adding then
+                    -- One Add per window at a time (addAction, above): this row's waits.
+                    imgui.TextDisabled('Add')
+                elseif not noDkp and imgui.SmallButton(string.format('Add##winmiss_%d_%s_%d',
                         seq, m.name, idx)) then
                     -- Its OWN error slot, not the picker's. The picker renders its
                     -- message up at the top of the tab, and a failure from a button
                     -- down here would print itself somewhere the officer is not
                     -- looking -- possibly scrolled off entirely. nil on success, so a
                     -- later successful add clears it.
-                    picker.missError = add_to_window(m.name)
+                    helpers.run_action(api, addAction, function (err)
+                        picker.missError = err
+                    end, add_to_window, m.name)
                 end
             end
             if picker.missError then

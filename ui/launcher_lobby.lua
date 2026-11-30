@@ -276,9 +276,9 @@ local function lobby_tag(row)
     return nil
 end
 
--- How often the Lobby asks for a roster when none is cached. The fetch itself is a blocking
--- curl on the render thread, so it is requested through render_pump (lobbyNeedRoster), not done
--- here, and never more than once a minute even if it keeps failing.
+-- How often the Lobby asks for a roster when none is cached. The fetch is requested through
+-- render_pump (lobbyNeedRoster), not done here, and never more than once a minute even if it
+-- keeps failing.
 local ROSTER_ASK_SEC = 60
 
 local function draw_body(state, callbacks, isCompact)

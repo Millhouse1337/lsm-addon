@@ -64,7 +64,7 @@ function M.tick(state, deps)
     end
 
     -- Is any HNM camp queued or live? The polls below run fast only then. With no camp anywhere
-    -- nothing they fetch is changing quickly, and every call is a blocking curl with a hitch.
+    -- nothing they fetch is changing quickly, and every call starts a curl.exe.
     local hasCamp = events_sync.has_hnm_event(state)
 
     -- Periodically refresh the cached `linkshellName` on every pairing so a
@@ -199,7 +199,7 @@ function M.tick(state, deps)
     -- Each beat is doubled while no HNM camp is queued or live anywhere: then the only news this
     -- poll can bring is a NEW camp, and a camp is created minutes before its window, not seconds.
     do
-        -- Slower when closed: every call is a blocking curl.exe with a console flash.
+        -- Slower when closed: nobody is looking, and every call starts a curl.exe.
         local EVENTS_REFRESH_SEC        = hasCamp and 30 or 60
         local EVENTS_CLOSED_REFRESH_SEC = hasCamp and 120 or 240
         local launcherOpen = state.isAttendLauncherOpen
@@ -284,8 +284,8 @@ function M.tick(state, deps)
     -- an officer picks the slot in the app -- so the panel has to ask the server.
     --
     -- 60s, not the events poll's 30s: nothing DEPENDS on this; it only paints a list. Gated on the launcher being open
-    -- AND the panel being enabled, so a hidden panel costs nothing -- every call in api.lua is a
-    -- blocking curl.exe with a console flash.
+    -- AND the panel being enabled, so a hidden panel costs nothing -- every call in api.lua
+    -- starts a curl.exe.
     do
         local MISC_REFRESH_SEC = 60
         local cfg = (deps.config and deps.config.eventDefaults) or {}

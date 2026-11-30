@@ -28,6 +28,7 @@ function M.record_action(record, label)
 end
 
 local ROSTER_CACHE_TTL_SEC = 300  -- refetch roster after 5 min of staleness
+local ROSTER_RETRY_SEC     = 30   -- after a failed fetch, wait this long before asking again unasked
 
 -- The id a drop's loot post is sent with (clientRequestId). Pure, for the tests.
 --
@@ -242,11 +243,26 @@ function M.install(out, state, deps)
     -- Lazy-fetches the linkshell roster + loot structure used to
     -- populate the Winner combo on the Loot Pool panel. force=true
     -- bypasses the TTL check (used by an explicit Refresh button).
+    --
+    -- Sent without freezing the game (api.run_action): Claim Shield asks for the roster the
+    -- moment an HNM's lottery window opens, which is the worst possible frame to stop drawing.
+    -- The roster lands in state.rosterCache when the server answers.
+    --
+    -- A failed fetch is not tried again on its own for ROSTER_RETRY_SEC. The Loot Pool and the
+    -- window tabs ask on every frame while there is no roster, so with the server down that was a
+    -- new request every frame. A forced load (Refresh) always goes.
+    local apply_roster
     out.on_load_roster = function(force)
-        if state.rosterFetching then return end
+        local linkshellId = api.active_linkshell_id and api.active_linkshell_id() or nil
+        local action = helpers.action_for('Load roster', linkshellId)
+        if helpers.action_busy(api, action) then return end
         local cache = state.rosterCache
         if not force and cache and cache.fetchedAt
            and (os.time() - cache.fetchedAt) < ROSTER_CACHE_TTL_SEC then
+            return
+        end
+        if not force and state.rosterFailedAt
+           and (os.time() - state.rosterFailedAt) < ROSTER_RETRY_SEC then
             return
         end
         if not api.is_paired() then
@@ -255,12 +271,23 @@ function M.install(out, state, deps)
         end
         state.rosterFetching = true
         state.rosterError    = nil
-        local result, err = api.list_roster()
-        state.rosterFetching = false
+        helpers.run_action(api, action, function (result, err)
+            state.rosterFetching = false
+            -- The linkshell picked in the launcher changed while this was out: this roster is
+            -- the other linkshell's, so it is not used. Switching runs its own load.
+            if api.active_linkshell_id and api.active_linkshell_id() ~= linkshellId then return end
+            apply_roster(result, err)
+        end, api.list_roster)
+    end
+
+    -- The roster answer, read into state.rosterCache (on_load_roster above).
+    apply_roster = function (result, err)
         if not result then
             state.rosterError = tostring(err or 'roster fetch failed')
+            state.rosterFailedAt = os.time()
             return
         end
+        state.rosterFailedAt = nil
         local altsByName      = {}
         local displayByName   = {}
         local blockedByName   = {}

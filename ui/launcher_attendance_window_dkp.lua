@@ -7,6 +7,7 @@ local api            = require('api')
 local common         = require('ui.common')
 local linkshell_type = require('linkshell_type')
 local events_sync    = require('events_sync')
+local helpers        = require('helpers')
 local util           = require('ui.launcher_attendance_util')
 
 local M = {}
@@ -147,14 +148,25 @@ function M.draw(state, seq, entry, isKill, isCompact)
                 or 'Closing bonus'
             local closeLabel = string.format('%s##frozenClose_%d', closeText, seq)
             if sameLine then imgui.SameLine() end
-            right_align_cursor(checkbox_width(closeText))
-            if imgui.Checkbox(closeLabel, checked) then
+            -- Sent without freezing the game (api.run_action). One close per camp, so one tick
+            -- at a time per camp: "Saving..." stands in for the box until the server answers.
+            local closeAction = helpers.action_for('Closing window', state.linkedEventId)
+            local closeSaving = helpers.action_busy(api, closeAction)
+            right_align_cursor(checkbox_width(closeSaving and 'Saving...' or closeText))
+            if closeSaving then
+                imgui.TextDisabled('Saving...')
+            elseif imgui.Checkbox(closeLabel, checked) then
                 local want = checked[1] and true or false
-                local ok, err = api.set_closing_window(state.linkedEventId, seq, want)
-                if ok then
+                helpers.run_action(api, closeAction, function (ok, err)
+                    if not ok then
+                        state.lastSyncSummary =
+                            'Could not set the closing window: ' .. tostring(err)
+                        return
+                    end
                     -- One close per camp: the server unticks the others, so the local
                     -- cache has to follow or two windows would render as ticked until
-                    -- the next re-selection.
+                    -- the next re-selection. (`entry` is this camp's own cache, so it is
+                    -- right to update even if another camp was picked meanwhile.)
                     entry.closeSeq = want and seq or nil
                     -- Re-read the resolved value the server sent back. The close bonus
                     -- has just landed on this window and come off wherever it was, so
@@ -167,10 +179,7 @@ function M.draw(state, seq, entry, isKill, isCompact)
                     state.lastSyncSummary = want
                         and string.format('Window %d marked as the closing window.', seq)
                         or  string.format('Window %d is no longer the closing window.', seq)
-                else
-                    state.lastSyncSummary =
-                        'Could not set the closing window: ' .. tostring(err)
-                end
+                end, api.set_closing_window, state.linkedEventId, seq, want)
             end
         end
     end

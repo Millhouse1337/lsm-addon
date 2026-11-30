@@ -260,9 +260,9 @@ end
 -- ---------- Background polls and back-off ----------
 --
 -- The polls in render/poll.lua and the Repop Timer run on timers whether or not anyone is looking,
--- and each one is a blocking curl on the render thread. When the server is down every one of them
--- froze the game for the full timeout, every minute. So after a failure the BACKGROUND calls stop
--- for a while: 2 minutes, then 5 if the next try fails too. The first call that gets a normal
+-- and each one starts a curl.exe. When the server is down every one of them waited out the full
+-- timeout (and, sent the blocking way, froze the game for it). So after a failure the BACKGROUND
+-- calls stop for a while: 2 minutes, then 5 if the next try fails too. The first call that gets a normal
 -- answer from the server ends the back-off. Anything a person clicked is still sent -- they asked,
 -- and they see the answer -- and its result counts towards the back-off like any other.
 local BACKOFF_FIRST_SEC  = 2 * 60
@@ -1236,8 +1236,8 @@ end
 -- officer chooses the slot in the app. Reading it back is the only way the Misc Posts panel
 -- can show "this one went to window 3, that one is Misc, these two are still waiting".
 --
--- Headers only -- the server sends no rosters here -- because every call in this file is a
--- BLOCKING curl.exe on the render thread. Polled on a slow timer; see render/poll.lua.
+-- Headers only -- the server sends no rosters here -- to keep each request small. Polled on a
+-- slow timer; see render/poll.lua.
 
 -- Presence heartbeat: report YOUR alliance, get back everyone else's.
 --
@@ -1245,8 +1245,8 @@ end
 -- client sees only your own (party memory slots 0-17), so two alliances at one camp are invisible
 -- to each other. Each paired addon reports its own and the server merges them.
 --
--- Write-then-read in ONE request: every call in this file is a blocking curl.exe on the render
--- thread, so a separate GET would double the cost of the heartbeat.
+-- Write-then-read in ONE request: every call in this file starts a curl.exe, so a separate GET
+-- would double the cost of the heartbeat.
 --
 -- Records NO attendance and moves NO DKP. Returns (payload, err).
 function api.post_presence(selfCharacterName, identity, members)
@@ -1277,7 +1277,7 @@ end
 
 -- The Unlinked Posts panel: captures nobody has filed yet, and what each one can be filed on --
 -- the live HNM camps and the open attendance events, each { id, name }. Returns the whole payload
--- ({ snapshots, camps, events }) or nil, err. Blocking curl, so it is polled on a slow timer.
+-- ({ snapshots, camps, events }) or nil, err. Polled on a slow timer (render/poll.lua).
 function api.list_unlinked_snapshots()
     local result, err = request('GET', '/api/addon/attendance-snapshots/unlinked')
     if not result then return nil, err end

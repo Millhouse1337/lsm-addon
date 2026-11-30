@@ -9,6 +9,7 @@ local attendance  = require('attendance')
 local constants   = require('constants')
 local encoding    = require('encoding')
 local helpers     = require('helpers')
+local common      = require('ui.common')
 local web_sync    = require('web_sync')
 local sync_files  = require('sync_files')
 
@@ -38,7 +39,8 @@ function M.draw(state, callbacks, do_full_refresh)
             state.launcherCompact = compactPtr[1]
         end
         imgui.SameLine()
-        if imgui.Button('Refresh##topRefresh', { REFRESH_BTN_W, 0 }) then
+        if common.send_button('Refresh##topRefresh', { REFRESH_BTN_W, 0 },
+                helpers.action_busy(api, helpers.ACTION.REFRESH)) then
             do_full_refresh()
         end
         imgui.Separator()
@@ -413,7 +415,8 @@ function M.draw(state, callbacks, do_full_refresh)
         -- Right end of the row; never drawn over the Timezone label on a narrow launcher.
         local REFRESH_BTN_W = 90
         imgui.SameLine(math.max(tzX + textWidth + 12, windowWidth - REFRESH_BTN_W - 16))
-        if imgui.Button('Refresh##topRefresh', { REFRESH_BTN_W, 0 }) then
+        if common.send_button('Refresh##topRefresh', { REFRESH_BTN_W, 0 },
+                helpers.action_busy(api, helpers.ACTION.REFRESH)) then
             do_full_refresh()
         end
     end

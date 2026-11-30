@@ -142,6 +142,69 @@ local function jstr_or_nil(v)
     return nil
 end
 
+-- Fills a camp's window cache from the server's event detail (api.get_event): its posted windows'
+-- people, posted-at stamps, prices, close tick and kill rosters. Runs when the answer is in, which
+-- can be some frames after the click (select_event sends it without freezing the game). The cache
+-- is always filled; the panel only switches to it if that camp is still the one selected.
+local function apply_event_detail(state, ev, detail, derr)
+    local rosters, postedAt, maxSeq = {}, {}, 0
+    -- What each already-posted window pays, straight from the server. This is what lets a
+    -- camp re-selected after a relog show the same numbers it showed before, instead of
+    -- re-deriving them from the event's DkpPerHour column -- which on a Standard camp is
+    -- not what the payout reads.
+    local dkpBySeq = {}
+    -- The same before the close bonus: what the per-window price box edits.
+    local baseBySeq = {}
+    -- Which window an officer ticked as the camp's CLOSE, and which sequences are Post Kill
+    -- rosters. Rehydrated with everything else so a camp re-selected after a relog still
+    -- shows the tick in the right place instead of offering an unticked box on every window.
+    local closeSeq, killBySeq = nil, {}
+    if detail and detail.windows then
+        for _, w in ipairs(detail.windows) do
+            local seq = tonumber(w.sequenceNumber) or 0
+            if seq > 0 then
+                -- The window's people, built the same way the 30s re-read builds them
+                -- (events_sync.roster_rows): names, jobs and zone as text (JSON null would
+                -- crash the roster renderer), the alt's main, and the alliance whose post
+                -- filed each one (allianceNumber / allianceKey).
+                rosters[seq] = events_sync.roster_rows(w)
+                -- Same sentinel trap, one line further on: tostring() on a null
+                -- doesn't crash, it just prints "table: 0x..." as the timestamp.
+                local postedRaw  = jstr(w.postedAt)
+                local localTable = constants.parse_iso_utc_to_local_table(postedRaw)
+                postedAt[seq] = constants.format_posted_at(localTable) or postedRaw
+                -- dkpValue, not dkpAmount: the RESOLVED figure (the officer's explicit
+                -- price when one was set, otherwise the camp's own bonus for that
+                -- sequence), which is what the "+N DKP" suffixes display.
+                dkpBySeq[seq] = tonumber(w.dkpValue)
+                baseBySeq[seq] = tonumber(w.baseDkpValue)
+                if w.isClosingWindow == true then closeSeq = seq end
+                if w.isKillWindow == true then killBySeq[seq] = true end
+                if seq > maxSeq then maxSeq = seq end
+            end
+        end
+    elseif derr then
+        state.lastSyncSummary = 'Could not load event windows: ' .. tostring(derr)
+    end
+    state.windowStateByEvent = state.windowStateByEvent or {}
+    local entry = {
+        max      = post_count_for(ev),
+        sequence = maxSeq,
+        rosters  = rosters,
+        postedAt = postedAt,
+        dkpBySeq = dkpBySeq,
+        baseBySeq = baseBySeq,
+        closeSeq = closeSeq,
+        killBySeq = killBySeq,
+    }
+    state.windowStateByEvent[ev.id] = entry
+    if state.linkedEventId == ev.id then
+        state.windowMax      = entry.max
+        state.windowSequence = entry.sequence
+        state.windowRosters  = entry.rosters
+    end
+end
+
 local function select_event(state, ev, callbacks)
     state.linkedEventId    = ev.id
     state.linkedEventName  = ev.name
@@ -154,59 +217,18 @@ local function select_event(state, ev, callbacks)
         state.windowSequence = entry.sequence
         state.windowRosters  = entry.rosters
     elseif isMultiWindow and api.is_paired() then
-        local detail, derr = api.get_event(ev.id)
-        local rosters, postedAt, maxSeq = {}, {}, 0
-        -- What each already-posted window pays, straight from the server. This is what lets a
-        -- camp re-selected after a relog show the same numbers it showed before, instead of
-        -- re-deriving them from the event's DkpPerHour column -- which on a Standard camp is
-        -- not what the payout reads.
-        local dkpBySeq = {}
-        -- The same before the close bonus: what the per-window price box edits.
-        local baseBySeq = {}
-        -- Which window an officer ticked as the camp's CLOSE, and which sequences are Post Kill
-        -- rosters. Rehydrated with everything else so a camp re-selected after a relog still
-        -- shows the tick in the right place instead of offering an unticked box on every window.
-        local closeSeq, killBySeq = nil, {}
-        if detail and detail.windows then
-            for _, w in ipairs(detail.windows) do
-                local seq = tonumber(w.sequenceNumber) or 0
-                if seq > 0 then
-                    -- The window's people, built the same way the 30s re-read builds them
-                    -- (events_sync.roster_rows): names, jobs and zone as text (JSON null would
-                    -- crash the roster renderer), the alt's main, and the alliance whose post
-                    -- filed each one (allianceNumber / allianceKey).
-                    rosters[seq] = events_sync.roster_rows(w)
-                    -- Same sentinel trap, one line further on: tostring() on a null
-                    -- doesn't crash, it just prints "table: 0x..." as the timestamp.
-                    local postedRaw  = jstr(w.postedAt)
-                    local localTable = constants.parse_iso_utc_to_local_table(postedRaw)
-                    postedAt[seq] = constants.format_posted_at(localTable) or postedRaw
-                    -- dkpValue, not dkpAmount: the RESOLVED figure (the officer's explicit
-                    -- price when one was set, otherwise the camp's own bonus for that
-                    -- sequence), which is what the "+N DKP" suffixes display.
-                    dkpBySeq[seq] = tonumber(w.dkpValue)
-                    baseBySeq[seq] = tonumber(w.baseDkpValue)
-                    if w.isClosingWindow == true then closeSeq = seq end
-                    if w.isKillWindow == true then killBySeq[seq] = true end
-                    if seq > maxSeq then maxSeq = seq end
-                end
-            end
-        elseif derr then
-            state.lastSyncSummary = 'Could not load event windows: ' .. tostring(derr)
-        end
+        -- The camp's posted windows come from the server, sent without freezing the game
+        -- (api.run_action). Until they are in, the panel shows the camp with nothing posted and
+        -- Post is held (helpers.event_loading): it would otherwise take window 1 as the next one.
         state.windowMax      = post_count_for(ev)
-        state.windowSequence = maxSeq
-        state.windowRosters  = rosters
-        state.windowStateByEvent[ev.id] = {
-            max      = state.windowMax,
-            sequence = state.windowSequence,
-            rosters  = state.windowRosters,
-            postedAt = postedAt,
-            dkpBySeq = dkpBySeq,
-            baseBySeq = baseBySeq,
-            closeSeq = closeSeq,
-            killBySeq = killBySeq,
-        }
+        state.windowSequence = 0
+        state.windowRosters  = {}
+        local eventId = ev.id
+        state.eventLoading = { id = eventId, at = os.time() }
+        helpers.run_action(api, helpers.action_for('Load event', eventId), function (detail, derr)
+            if state.eventLoading and state.eventLoading.id == eventId then state.eventLoading = nil end
+            apply_event_detail(state, ev, detail, derr)
+        end, api.get_event, eventId)
     else
         state.windowMax      = post_count_for(ev)
         state.windowSequence = 0
@@ -232,6 +254,8 @@ local function select_event(state, ev, callbacks)
         state.lastScannedFor = 'event:' .. tostring(ev.id)
     end
 end
+-- For the tests (click_freeze_test.lua): the same flow a click on a row runs.
+M.select_event = select_event
 
 -- Compact-view event picker: an "Events" label and a combo of EVERY event, live and queued, since
 -- compact mode has no Queued / Active lists of its own. Each row says "(live)" or "(pending)" -- a

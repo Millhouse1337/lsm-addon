@@ -504,6 +504,13 @@ function M.install(out, state, deps)
     -- (nothing to send, or the blocking way), else the line as it stands -- the callers assign
     -- the return to state.lastSyncSummary, as they always have.
     out.on_start_and_post = function(opts)
+        -- The camp's posted windows are still loading (select_event): until they are in, the next
+        -- window would be taken as window 1. The Post buttons read "Sending..." meanwhile
+        -- (out.is_sending below), so this only catches a click that got past them.
+        if helpers.event_loading(state) then
+            state.lastSyncSummary = "Still loading this camp's posted windows. Try again in a moment."
+            return state.lastSyncSummary
+        end
         local summary
         helpers.run_action(api, helpers.ACTION.POST_WINDOW, function (s)
             summary = s
@@ -521,6 +528,8 @@ function M.install(out, state, deps)
     -- True while the click with this name (helpers.ACTION) is waiting for the server. The buttons
     -- read it to show "Sending..." and refuse a second click.
     out.is_sending = function(name)
+        -- Post also waits while the selected camp's windows are loading (helpers.event_loading).
+        if name == helpers.ACTION.POST_WINDOW and helpers.event_loading(state) then return true end
         return helpers.action_busy(api, name)
     end
 

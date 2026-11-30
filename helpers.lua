@@ -145,7 +145,29 @@ helpers.ACTION = {
     ROSTER       = 'Roster change',   -- Present / Absent / Undo, breaks and returns
     LATE_JOIN    = 'Late join',
     START_EVENT  = 'Start event',
+    REFRESH      = 'Refresh',         -- the launcher's Refresh (and the refresh a linkshell switch runs)
 }
+
+-- A click's name for one particular thing, e.g. ('Undo post', 42, 3) -> 'Undo post 42 3', so the
+-- same button on another window or camp is not held up by this one.
+function helpers.action_for(name, ...)
+    local parts = { tostring(name) }
+    for i = 1, select('#', ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+    return table.concat(parts, ' ')
+end
+
+-- How long Post waits on a camp's windows still loading (select_event in
+-- ui/launcher_event_lists.lua) before it stops waiting. A guard, not a timer anything counts on:
+-- the answer clears it as soon as it is in.
+helpers.EVENT_LOAD_GRACE_SEC = 30
+
+-- True while the selected camp's posted windows are still on their way from the server. Post is
+-- held until they are in: before then the addon would think no window had been posted yet.
+function helpers.event_loading(state)
+    local l = state and state.eventLoading
+    if type(l) ~= 'table' or l.id == nil or l.id ~= state.linkedEventId then return false end
+    return (os.time() - (tonumber(l.at) or 0)) < helpers.EVENT_LOAD_GRACE_SEC
+end
 
 -- Every value a call returned, nils included, with the count in `n`.
 local function pack_values(...) return { n = select('#', ...), ... } end
