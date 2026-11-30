@@ -1,0 +1,17 @@
+# Runtime output written by the addon while you play. Per-machine, per-character,
+# and regenerated on demand -- not source.
+Event Logs/
+HNM Logs/
+Snapshots/
+
+# Ashita writes per-character settings under the Ashita install's config/ dir,
+# not here, so there is nothing to ignore for that. Listed for the next person
+# who goes looking: config/addons/lsm/<CharName>_<ServerId>/settings.lua
+
+*.log
+*.bak
+*.tmp
+
+# Diagnostic dumps (for example /lsm slots output saved by hand). They hold your own linkshell
+# and character names, so they must never ship to other players.
+*_debug.txt
